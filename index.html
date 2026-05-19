@@ -86,6 +86,20 @@
       outline: none;
       border-color: #555;
     }
+    /* Due date input */
+    .input-section input[type="date"] {
+      flex: 0 0 140px;
+      padding: 12px 10px;
+      font-size: 1rem;
+      border: 1px solid #ddd;
+      border-radius: 6px;
+      background: #fff;
+      transition: border-color 0.3s;
+    }
+    .input-section input[type="date"]:focus {
+      outline: none;
+      border-color: #555;
+    }
     /* Add Todo Button */
     .input-section button {
       flex: 0 0 auto;
@@ -191,6 +205,21 @@
     .priority-high { background: #e74c3c; }
 
     /* ============================================
+       Due Date Badge Styles
+    ============================================ */
+    .due-badge {
+      font-size: 0.75rem;
+      padding: 2px 7px;
+      border-radius: 4px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .due-green   { background: #e8f5e9; color: #388e3c; }
+    .due-amber   { background: #fff3e0; color: #f57c00; }
+    .due-red     { background: #fdecea; color: #c62828; }
+    .due-neutral { background: #f1f1f1; color: #999;    }
+
+    /* ============================================
        Todo Actions Styles
     ============================================ */
     .todo-actions button {
@@ -250,6 +279,24 @@
     .modal-content input[type="text"]:focus {
       outline: none;
       border-color: #555;
+    }
+    .modal-content input[type="date"] {
+      width: 100%;
+      padding: 10px 12px;
+      font-size: 1rem;
+      border: 1px solid #ddd;
+      border-radius: 6px;
+      margin-bottom: 16px;
+      transition: border-color 0.3s;
+    }
+    .modal-content input[type="date"]:focus {
+      outline: none;
+      border-color: #555;
+    }
+    .modal-content input[type="date"]:disabled {
+      background: #f7f7f7;
+      color: #aaa;
+      cursor: not-allowed;
     }
     .modal-actions { text-align: right; }
     .modal-actions button {
@@ -326,6 +373,7 @@
       .filters { flex-direction: column; }
       .filter-btns { justify-content: center; }
       .clear-btn { width: 100%; }
+      .input-section input[type="date"] { flex: 1 1 100%; }
     }
   </style>
 </head>
@@ -341,6 +389,7 @@
         <option value="medium" selected>Medium</option>
         <option value="high">High</option>
       </select>
+      <input type="date" id="todoDueDate" title="Due Date (optional)" />
       <button id="addTodoBtn"><i class="fas fa-plus"></i></button>
     </div>
     <!-- Filters Section: Buttons for filtering todos -->
@@ -363,6 +412,8 @@
     <div class="modal-content">
       <h2>Edit Todo</h2>
       <input type="text" id="editTodoInput" placeholder="Edit todo..." />
+      <label for="editDueDateInput" style="font-size:0.85rem;color:#666;display:block;margin-bottom:4px;">Due Date (optional)</label>
+      <input type="date" id="editDueDateInput" />
       <div class="modal-actions">
         <button class="cancel-btn" id="cancelEditBtn">Cancel</button>
         <button class="save-btn" id="saveEditBtn">Save</button>
@@ -400,14 +451,47 @@
     const UNDO_DURATION = 5000; // 5 seconds undo duration
 
     /***************************************************
+     * Date Helper Functions
+     ***************************************************/
+    function getTodayStr() {
+      const d = new Date();
+      const yyyy = d.getFullYear();
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const dd = String(d.getDate()).padStart(2, '0');
+      return `${yyyy}-${mm}-${dd}`;
+    }
+
+    function getDaysUntilDue(dueDateStr) {
+      const today = new Date(getTodayStr());
+      const due = new Date(dueDateStr);
+      return Math.round((due - today) / (1000 * 60 * 60 * 24));
+    }
+
+    function getDueDateColor(dueDateStr, completed) {
+      if (!dueDateStr || completed) return null;
+      const days = getDaysUntilDue(dueDateStr);
+      if (days <= 1) return 'red';
+      if (days <= 6) return 'amber';
+      return 'green';
+    }
+
+    function formatDueDate(dueDateStr) {
+      const [yyyy, mm, dd] = dueDateStr.split('-').map(Number);
+      const d = new Date(yyyy, mm - 1, dd);
+      return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    }
+
+    /***************************************************
      * DOM Element References
      ***************************************************/
     const todoInput = document.getElementById('todoInput');
     const todoPriority = document.getElementById('todoPriority');
+    const todoDueDate = document.getElementById('todoDueDate');
     const addTodoBtn = document.getElementById('addTodoBtn');
     const todoList = document.getElementById('todoList');
     const editModal = document.getElementById('editModal');
     const editTodoInput = document.getElementById('editTodoInput');
+    const editDueDateInput = document.getElementById('editDueDateInput');
     const cancelEditBtn = document.getElementById('cancelEditBtn');
     const saveEditBtn = document.getElementById('saveEditBtn');
     const toastContainer = document.getElementById('toastContainer');
@@ -439,7 +523,9 @@
     function init() {
       const storedTodos = localStorage.getItem(STORAGE_KEY);
       if(storedTodos) { todos = JSON.parse(storedTodos); }
+      todoDueDate.min = getTodayStr();
       renderTodos();
+      checkDueDateAlerts();
     }
 
     /***************************************************
@@ -448,8 +534,19 @@
      * then dynamically creates and injects todo list items.
      ***************************************************/
     function renderTodos() {
-      // Sort todos based on priority
-      const sortedTodos = [...todos].sort((a, b) => priorityOrder[b.priority] - priorityOrder[a.priority]);
+      // Sort todos based on priority, then by due date
+      const sortedTodos = [...todos].sort((a, b) => {
+        // Primary: priority descending
+        const priorityDiff = priorityOrder[b.priority] - priorityOrder[a.priority];
+        if (priorityDiff !== 0) return priorityDiff;
+        // Secondary: tasks with due dates before tasks without
+        if (a.dueDate && !b.dueDate) return -1;
+        if (!a.dueDate && b.dueDate) return 1;
+        // Tertiary: among tasks with due dates, earliest first
+        if (a.dueDate && b.dueDate) return a.dueDate.localeCompare(b.dueDate);
+        // Both without due date: preserve insertion order
+        return a.id - b.id;
+      });
       // Apply current filter
       let filteredTodos = [];
       if(currentFilter === 'all') { filteredTodos = sortedTodos; }
@@ -492,9 +589,20 @@
           renderTodos();
         });
         
-        // Append the checkbox, priority indicator, and text to the todo text container
+        // Append the checkbox, priority indicator, due date badge, and text to the todo text container
         todoTextDiv.appendChild(checkIcon);
         todoTextDiv.appendChild(priorityIndicator);
+        
+        // Create due date badge if due date exists
+        if (todo.dueDate) {
+          const dueBadge = document.createElement('span');
+          dueBadge.className = 'due-badge';
+          const color = getDueDateColor(todo.dueDate, todo.completed);
+          dueBadge.classList.add(color ? `due-${color}` : 'due-neutral');
+          dueBadge.textContent = 'Due: ' + formatDueDate(todo.dueDate);
+          todoTextDiv.appendChild(dueBadge);
+        }
+        
         todoTextDiv.appendChild(span);
         
         // Create action buttons for edit and delete
@@ -540,19 +648,30 @@
         showToast('Invalid characters or todo cannot start with punctuation.');
         return;
       }
+      // Validate due date
+      const dueDateVal = todoDueDate.value;
+      if(dueDateVal && dueDateVal < getTodayStr()) {
+        showToast('Due date cannot be in the past.');
+        return;
+      }
       const newTodo = {
         id: Date.now(),
         text,
         completed: false,
-        priority: todoPriority.value
+        priority: todoPriority.value,
+        dueDate: dueDateVal || null
       };
       todos.push(newTodo);
       saveTodos();
       renderTodos();
       todoInput.value = '';
+      todoDueDate.value = '';
       // Reset the priority dropdown to default (medium)
       todoPriority.value = 'medium';
-      showToast('Todo added successfully!');
+      const addMsg = dueDateVal
+        ? `Todo added — due ${formatDueDate(dueDateVal)}`
+        : 'Todo added successfully!';
+      showToast(addMsg);
     }
 
     /***************************************************
@@ -610,6 +729,9 @@
       const todo = todos.find(t => t.id === id);
       if(todo) {
         editTodoInput.value = todo.text;
+        editDueDateInput.value = todo.dueDate || '';
+        editDueDateInput.min = getTodayStr();
+        editDueDateInput.disabled = todo.completed;
         editModal.classList.add('active');
         editTodoInput.focus();
       }
@@ -622,6 +744,8 @@
     function closeEditModal() {
       editModal.classList.remove('active');
       editTodoInput.value = '';
+      editDueDateInput.value = '';
+      editDueDateInput.disabled = false;
       editTodoId = null;
     }
 
@@ -639,14 +763,32 @@
         showToast('Invalid characters or todo cannot start with punctuation.');
         return;
       }
+      const newDueDate = editDueDateInput.value;
+      if(newDueDate && newDueDate < getTodayStr()) {
+        showToast('Due date cannot be in the past.');
+        return;
+      }
+      const originalTodo = todos.find(t => t.id === editTodoId);
+      const oldDueDate = originalTodo?.dueDate;
       todos = todos.map(todo => {
-        if(todo.id === editTodoId) { todo.text = newText; }
+        if(todo.id === editTodoId) {
+          todo.text = newText;
+          todo.dueDate = newDueDate || null;
+        }
         return todo;
       });
       saveTodos();
       renderTodos();
       closeEditModal();
-      showToast('Todo updated.');
+      if(oldDueDate !== newDueDate) {
+        if(!newDueDate) {
+          showToast('Due date removed.');
+        } else {
+          showToast(`Todo updated — due ${formatDueDate(newDueDate)}`);
+        }
+      } else {
+        showToast('Todo updated.');
+      }
     }
 
     /***************************************************
@@ -701,6 +843,21 @@
         btn.classList.toggle('active', btn.dataset.filter === filter);
       });
       renderTodos();
+    }
+
+    /***************************************************
+     * Function: checkDueDateAlerts
+     * Shows a toast notification on page load if any tasks are due today or overdue.
+     ***************************************************/
+    function checkDueDateAlerts() {
+      const urgent = todos.filter(t =>
+        !t.completed && t.dueDate && getDaysUntilDue(t.dueDate) <= 1
+      );
+      if (urgent.length === 0) return;
+      const msg = urgent.length === 1
+        ? '1 task is due today or overdue!'
+        : `${urgent.length} tasks are due today or overdue!`;
+      showToast(msg);
     }
 
     /***************************************************
